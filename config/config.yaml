@@ -1,0 +1,34 @@
+# Central configuration. No absolute paths — resolved at load time.
+paths:
+  raw: data/raw
+  interim: data/interim
+  processed: data/processed
+  figures: reports/figures
+  tables: reports/tables
+
+jobs:
+  trades_folder: null
+  mbo_folder: null
+
+degraded_dates:
+  - "2026-05-24"
+
+tz_utc: "UTC"
+tz_exchange: "America/New_York"
+
+instrument:
+  contract_size: 10000
+  tick_size: 0.001
+
+bars:
+  freq: "1min"
+
+focus_symbols: null
+
+filters:
+  outrights_only: true
+
+# Order-book reconstruction (Task 2)
+orderbook:
+  sample_freq: "1s"     # snapshot frequency for derived observables
+  top_levels: 5         # L2 depth levels to record each side
