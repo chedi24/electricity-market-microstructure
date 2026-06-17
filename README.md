@@ -1,131 +1,163 @@
 # Electricity Market Microstructure — empirical scaffold
 
-This repository is the first empirical scaffold for a thesis on European intraday
-electricity market microstructure and cross-border order-book coupling.
+This repository is the first empirical scaffold for an MSc thesis on **European
+intraday electricity market microstructure and cross-border order-book coupling**
+(France–Germany, XBID / SIDC continuous market).
 
-The current data is not XBID electricity data. It is Databento CME/NYMEX Natural
-Gas futures data, used as a temporary proxy to build and test the research
-pipeline. There are two layers: a `trades` dataset (executed transactions only)
-and an `mbo` Market-By-Order dataset (the full Level-3 order book of every order
-add, cancel, modify, and trade).
+> **Data status — read first.** The data in this repository is **not** XBID
+> electricity data. It is Databento CME/NYMEX **Natural Gas futures** data, used
+> as a temporary proxy to **build and validate the research pipeline**. Natural
+> gas is a single-venue, price-time-priority continuous limit order book — the
+> same *machinery* as an XBID order book — which makes it the right place to
+> build and test order-book reconstruction and microstructure metrics before
+> pointing the same code at electricity data. It cannot answer the electricity
+> coupling question itself (see *Scope and honest limits* below).
 
-The trades layer supports OHLCV bars, VWAP, volume profiles, aggressor flow, roll
-analysis, and return/volatility stylized facts. The MBO layer additionally
-supports full order-book reconstruction, quoted spreads, depth, microprice,
-order-flow imbalance, queue dynamics, and the classical order-book stylized-facts
-checklist.
-
-Even with the MBO order book, this Natural Gas data cannot answer questions about
-France-Germany electricity market coupling, per-delivery-period instruments, or
-cross-border transmission-capacity effects. Those require future XBID order-book
-data.
-
-The purpose of this first task is to build the reusable data engineering,
-order-book reconstruction, and microstructure analysis layer, designed so XBID
-data can later be added as another data adapter.
+The purpose of this first stage is to build a **reusable, validated** data
+engineering + order-book reconstruction + microstructure analysis layer, designed
+so XBID order-book data can later be added as just another data adapter.
 
 ---
 
-## Status
+## What has been done (status)
 
-| Task | Layer | State |
-|------|-------|-------|
-| 1 | Trades (Dataset A) ingestion, bars, trade metrics, figures | **Built & tested** |
-| 2 | MBO (Dataset B) order-book reconstruction & metrics | **Built & tested** |
-| 3+ | Stylized-facts checklist, OFI study, XBID adapters, coupling proxies, forecasting | Not started |
+| Stage | Layer | State |
+|-------|-------|-------|
+| Task 1 | Trades (Dataset A): ingestion, OHLCV bars, trade metrics, figures | **Built, tested, validated on real data** |
+| Task 2 | MBO (Dataset B): L3→L2 reconstruction, book metrics, figures | **Built, tested, validated on real data** |
+| Task 3 | Stylized-facts checklist (SF1–SF6: returns + order flow) | **Built & tested** |
+| Next | Multi-level / event-level OFI, XBID adapter, coupling proxies | Not started |
 
-## Task 2 design notes (order-book layer)
+Both layers run on ~1 month of real Henry Hub NG data (2026-05-14 → 2026-06-12
+trades; MBO through 2026-06-14). See **[docs/VALIDATION.md](docs/VALIDATION.md)**
+for the empirical results and what they demonstrate.
 
-Book maintenance uses **A/C/M/R only**; T/F are routed to a separate trade
-stream. On CME Globex an execution is expressed as Modify events walking the
-resting order's size down plus a final Cancel, so the size reduction is already
-in A/C/M — applying T/F too would double-count. (Verified against Databento's
-order-lifecycle documentation.)
+**Headline validation results** (full detail in `docs/VALIDATION.md`):
+- Order-book reconstruction is correct: **crossed-book fraction ≈ 0.0005** across
+  all 151 contracts (best bid ≥ best ask should ~never happen on a real book).
+- Reproduces the **liquidity term structure** of the NG curve: front-month spread
+  = 1 tick ($0.001), widening monotonically to deferred contracts.
+- OFI is **contemporaneous, not predictive**: corr(OFI, same-minute return) ≈ 0.20
+  over 30k minutes; corr with *next*-minute return ≈ 0.01 — the expected
+  efficient-market result.
 
-The transfer contract is `orderbook/book.py::L2Book`. Reconstruction produces it;
-`book_metrics` consumes only it; a future XBID adapter (reconstructed *or*
-snapshot-parsed) must produce the same object. The Databento MBO parser does not
-transfer — the `L2Book` and the metrics do.
-
-**Reconstruction-quality check:** `orderbook_summary.csv` reports `crossed_frac`,
-the fraction of samples where best bid ≥ best ask. On a correctly reconstructed
-venue book this is ≈ 0. A non-trivial value signals a reconstruction error
-(missed cancels, sequencing, orphan handling) — not a market fact. Check it
-first on any new data.
+---
 
 ## Architecture
 
+The design separates a vendor-specific ingestion boundary from a vendor-agnostic
+core, so an XBID adapter slots in without touching features or plotting.
+
 ```
 src/market_microstructure/
-  config.py                 # YAML config + repo-root resolution (no absolute paths)
-  data/                     # source-specific adapters -> standardized schema
-    databento_ng_trades.py  # Dataset A (built)
-  features/                 # source-agnostic: bars.py, trade_metrics.py
-  analysis/                 # roll_analysis.py
-  visualization/plots.py    # graceful-skip figures
-  orderbook/                # Task 2, deferred
+  config.py                  # YAML config + repo-root resolution (no absolute paths)
+  data/                      # SOURCE-SPECIFIC adapters -> standardized schema
+    databento_ng_trades.py   #   Dataset A: DBN trades
+    databento_ng_mbo.py      #   Dataset B: chunked .mbo.csv.zst reader
+  orderbook/                 # VENDOR-AGNOSTIC order-book core
+    book.py                  #   L2Book: the transfer contract (bids/asks, mid, microprice, depth)
+    reconstruction.py        #   L3 (A/C/M/R) -> L2 reconstruction engine
+    book_metrics.py          #   spread, microprice imbalance, OFI, event rates, summary
+  features/                  # VENDOR-AGNOSTIC trade features
+    bars.py                  #   OHLCV + VWAP + realized vol
+    trade_metrics.py         #   daily summaries, aggressor flow, intraday curve
+  analysis/roll_analysis.py  # contract-roll detection
+  visualization/plots.py     # trade-layer figures (graceful skips)
+
+scripts/                     # the runnable pipeline (numbered 01–08)
+tests/                       # pytest; reconstruction has synthetic A/C/M/R/T cases
+config/config.yaml           # data paths, degraded dates, sampling freq, filters
+data/  reports/              # git-ignored; data stays local, outputs regenerated
+docs/VALIDATION.md           # results and what they demonstrate
 ```
 
-The boundary that matters: adapters in `data/` emit a **standardized trades
-schema**; everything downstream depends only on that schema, never on Databento.
-An XBID adapter slots in here without touching `features/` or `visualization/`.
+**The transfer contract is `orderbook/book.py::L2Book`.** Reconstruction produces
+it; `book_metrics` consumes only it. A future XBID adapter — whether it
+reconstructs from order events or parses snapshots — must produce the same
+`L2Book`, and every metric then works unchanged. The Databento *parser* does not
+transfer to XBID (EPEX/M7 format differs); the `L2Book` and metrics do.
+
+---
 
 ## Setup
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pip install -e .            # makes `market_microstructure` importable
+pip install -e .                       # makes `market_microstructure` importable
+pytest -q                              # 17 tests should pass
 ```
 
 Place the Databento job folders under `data/raw/` (git-ignored), e.g.
-`data/raw/GLBX-20260615-HYWVBSEY4J/`. Optionally pin the folder names in
-`config/config.yaml`; otherwise any `GLBX-*` folder is auto-discovered.
+`data/raw/GLBX-20260615-HYWVBSEY4J/` (trades) and
+`data/raw/GLBX-20260615-Q7BAQBCKCF/` (MBO). Folders are auto-discovered
+(`GLBX-*`) or can be pinned in `config/config.yaml`.
 
-## Run — Task 1 (trades)
+## Reproduce
 
 ```bash
+# Task 1 — trades
 python scripts/01_ingest_databento_ng_trades.py   # -> data/processed/ng_trades.parquet
 python scripts/02_build_bars.py                    # -> data/processed/ng_bars_1min.parquet
 python scripts/03_compute_trade_metrics.py         # -> reports/tables/*.csv
 python scripts/04_make_trade_figures.py            # -> reports/figures/*.png
+
+# Task 2 — order book (MBO). Step 05 is minutes-long: multi-GB/day, chunked.
+python scripts/05_ingest_databento_ng_mbo.py       # -> data/processed/ng_mbo_events/*.parquet
+python scripts/06_reconstruct_orderbook.py          # -> data/processed/ng_orderbook_top.parquet
+python scripts/07_compute_orderbook_metrics.py      # -> reports/tables/orderbook_summary.csv
+python scripts/08_make_orderbook_figures.py          # -> reports/figures/*.png
+
+# Task 3 — stylized-facts checklist
+python scripts/09_stylized_facts.py                  # -> reports/figures/sf_*.png + stylized_facts_summary.csv
 ```
 
-`2026-05-24` is flagged degraded (per `condition.json`) and excluded from bars,
-metrics, and figures. Weekend/holiday gaps are normal. Figures that cannot be
-produced (missing symbols/columns) are skipped with a printed reason.
+`2026-05-24` is flagged degraded (per `condition.json`) and excluded. Weekend /
+holiday gaps are normal. Spread/OFI/roll figures skip gracefully (with a printed
+reason) if inputs are missing.
 
-## Run — Task 2 (order book / MBO)
+**First number to check after step 07:** `crossed_frac` in
+`orderbook_summary.csv`. ≈ 0 means the reconstruction is sound; a non-trivial
+value signals a reconstruction bug, not a market fact.
 
-```bash
-python scripts/05_ingest_databento_ng_mbo.py    # -> data/processed/ng_mbo_events/*.parquet
-python scripts/06_reconstruct_orderbook.py       # -> data/processed/ng_orderbook_top.parquet
-python scripts/07_compute_orderbook_metrics.py   # -> reports/tables/orderbook_summary.csv
-python scripts/08_make_orderbook_figures.py       # -> reports/figures/{spread,depth,ofi,events}.png
-```
+---
 
-MBO files are read in bounded-memory chunks (`zstandard`). Pin `mbo_folder` in
-`config/config.yaml` or let `GLBX-*` auto-discovery find it. Sampling frequency
-and depth levels are set under `orderbook:` in the config.
+## Key correctness decisions (documented in code)
 
-## Test
+- **Book maintained from A/C/M/R only**; Trade/Fill (T/F) routed to a separate
+  trade stream. On CME Globex an execution is already expressed as Modifies that
+  reduce the resting order plus a final Cancel — applying T/F too would
+  double-count. (Verified against Databento order-lifecycle docs.)
+- **Events sorted by `(ts_event, sequence)`**, not file order. Nanosecond ties are
+  common and file order is not always matching-engine order; using CME's
+  `sequence` as tiebreaker was necessary to stop cancels orphaning and phantom
+  liquidity leaking (crossed fraction fell from ~0.69 to ~0.0005). See
+  `docs/VALIDATION.md` for the trace.
+- **Order identity is `(order_id, side)`** — order_ids recur across sides.
+- **Spreads are NG-tick-discrete** ($0.001); the ~0.05% crossed samples are
+  excluded from spread figures and reported, not hidden.
 
-```bash
-pytest -q
-```
+---
 
-## Data notes
+## Scope and honest limits
 
-NG futures: contract size 10,000 MMBtu, tick 0.001 USD. All timestamps UTC;
-`America/New_York` used for trading-hours views. `side` in trades is the
-**aggressor** (B = buy-initiated, A = sell-initiated, N = unknown).
+This is a **validation scaffold**, not a findings chapter. Reproducing known
+stylized facts on Henry Hub NG demonstrates the toolchain is correct; it is not a
+novel result. Natural gas data **cannot** address France–Germany coupling,
+per-delivery-period instruments, or cross-border transmission-capacity effects —
+those require XBID order-book data plus cross-zonal capacity (ATC) data for
+ground-truth decoupling labels (publicly available via JAO / ENTSO-E Transparency).
 
-## Research framing (do not overclaim)
+The 1-second sampling used for OFI here is a mild approximation on a deep NG book;
+on thin XBID delivery products near gate closure it will not be — event-level OFI
+will be required there. The NG analysis quantifies exactly this behaviour so the
+electricity work goes in with calibrated expectations.
 
-- **Current scaffold:** trade- and (later) book-based analysis on NG futures — a
-  *validation* of the toolchain, not a findings chapter. Stylized facts on Henry
-  Hub NG are already well documented; the value here is that the pipeline
-  reproduces them correctly.
-- **Final thesis target:** XBID France–Germany electricity order-book coupling.
-  The NG order book validates the toolchain; it does **not** answer the coupling
-  question.
+## Open question (gates the thesis)
+
+Confirm the XBID/EPEX feed is **order-level with persistent order IDs and explicit
+add/modify/cancel lifecycle** (not a flat log or pre-aggregated depth). The entire
+reconstruction engine — the `(ts_event, sequence)` ordering fix especially —
+assumes that lifecycle structure. If the feed differs, the architecture absorbs it
+(snapshot adapter → same `L2Book`), but the validation must be redone against the
+real shape.
