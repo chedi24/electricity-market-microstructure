@@ -1,21 +1,15 @@
 """L3 -> L2 order-book reconstruction from MBO events.
 
-Maintains a per-order map keyed by order_id and an aggregated ``L2Book``.
+Book maintained from A/C/M/R only; T/F routed to a separate trade stream (on CME
+Globex an execution is already expressed as Modifies reducing the resting order
+plus a final Cancel, so applying T/F too would double-count).
 
-Book maintenance uses **A, C, M, R only**. On CME Globex (verified against
-Databento's order-lifecycle docs) an execution against a resting order is
-expressed as Modify events that walk its size down and a final Cancel — so the
-size reduction is already in the A/C/M stream. Applying T/F as well would
-double-count. T/F/N are therefore *not* book events here; the MBO adapter routes
-T events to a separate trade stream for cross-checking against Dataset A.
-
-Queue-priority nuance (documented for later queue analytics, not used for L2):
-a size-reducing Modify keeps priority; a size-increasing or price-changing
-Modify loses it. L2 depth ignores intra-level priority, so we treat Modify as
-"set this order's (price, size)".
-
-Robustness: C/M referencing an unknown order_id (possible when a stream starts
-mid-session with no snapshot) are counted as orphans and skipped, not crashed on.
+Two correctness details from real GLBX data:
+1. Events sorted by (ts_event, sequence). Nanosecond ties are common and file row
+   order is not always matching-engine order; using CME's sequence as tiebreaker
+   was necessary to stop cancels orphaning and phantom liquidity leaking
+   (crossed-book fraction fell from ~0.69 to ~0.0005).
+2. Order identity is (order_id, side); order_ids recur across sides.
 """
 
 from __future__ import annotations
@@ -27,9 +21,7 @@ import pandas as pd
 from .book import L2Book
 
 BOOK_ACTIONS = {"A", "C", "M", "R"}
-
-# Databento flag bits (bitfield). Records loading the opening book carry F_SNAPSHOT.
-F_SNAPSHOT = 8
+F_SNAPSHOT = 8  # Databento flag bit: record is part of the opening-book snapshot
 
 
 @dataclass
@@ -47,8 +39,6 @@ class ReconStats:
 @dataclass
 class OrderBookReconstructor:
     book: L2Book = field(default_factory=L2Book)
-    # order_id -> (side, price, size)
-    # keyed by (order_id, side): order_id is only unique per instrument-side on CME
     orders: dict[tuple[int, str], tuple[str, float, float]] = field(default_factory=dict)
     stats: ReconStats = field(default_factory=ReconStats)
 
@@ -83,8 +73,6 @@ class OrderBookReconstructor:
         elif action == "M":
             prev = self.orders.get((order_id, side))
             if prev is None:
-                # Unknown order: drop, do NOT synthesize liquidity. With correct
-                # (ts_event, sequence) ordering a genuine modify always follows its add.
                 self.stats.orphan_modifies += 1
                 return
             p_side, p_price, p_size = prev
@@ -96,17 +84,11 @@ class OrderBookReconstructor:
         self.stats.applied += 1
 
 
-def reconstruct_and_sample(
-    events: pd.DataFrame,
-    sample_freq: str = "1s",
-    levels: int = 5,
-) -> pd.DataFrame:
+def reconstruct_and_sample(events: pd.DataFrame, sample_freq: str = "1s", levels: int = 5) -> pd.DataFrame:
     """Replay a single-symbol MBO event stream and sample book observables.
 
-    ``events`` must be time-sorted with columns:
-    ts_event (UTC), action, side, price, size, order_id.
-    Returns one row per ``sample_freq`` bucket carrying the book state as of the
-    last event in that bucket.
+    Required cols: ts_event, action, side, price, size, order_id.
+    Optional: sequence (tiebreaker), flags (snapshot suppression).
     """
     required = {"ts_event", "action", "side", "price", "size", "order_id"}
     missing = required - set(events.columns)
@@ -117,19 +99,16 @@ def reconstruct_and_sample(
 
     recon = OrderBookReconstructor()
     rows: list[dict] = []
-    # An event with no parseable timestamp can't be time-located; drop it rather
-    # than crash the run (real multi-GB feeds contain occasional malformed rows).
     sort_keys = ["ts_event", "sequence"] if "sequence" in events.columns else ["ts_event"]
     ev = events.dropna(subset=["ts_event"]).sort_values(sort_keys)
     if ev.empty:
         return pd.DataFrame()
     bucket = ev["ts_event"].dt.floor(sample_freq)
-
     flags = ev["flags"].to_numpy() if "flags" in ev.columns else None
+
     cur = None
-    for i, (ts, b, action, side, price, size, oid) in enumerate(zip(
-        ev["ts_event"], bucket, ev["action"], ev["side"],
-        ev["price"], ev["size"], ev["order_id"],
+    for i, (b, action, side, price, size, oid) in enumerate(zip(
+        bucket, ev["action"], ev["side"], ev["price"], ev["size"], ev["order_id"],
     )):
         in_snapshot = bool(flags is not None and (int(flags[i]) & F_SNAPSHOT))
         if cur is not None and b != cur and not in_snapshot:
@@ -143,13 +122,12 @@ def reconstruct_and_sample(
         if not in_snapshot:
             cur = b
 
-    if cur is not None:  # flush final bucket
+    if cur is not None:
         snap = recon.book.snapshot(levels)
         snap["ts"] = cur
         rows.append(snap)
 
     out = pd.DataFrame(rows)
     if not out.empty:
-        cols = ["ts"] + [c for c in out.columns if c != "ts"]
-        out = out[cols].reset_index(drop=True)
+        out = out[["ts"] + [c for c in out.columns if c != "ts"]].reset_index(drop=True)
     return out

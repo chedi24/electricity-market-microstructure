@@ -1,25 +1,4 @@
-"""Databento CME/NYMEX Natural Gas *MBO* adapter (Dataset B).
-
-Reads the large ``*.mbo.csv.zst`` files in bounded memory (chunked) and emits a
-standardized MBO event frame, plus a recovered trade stream (T events) for
-cross-checking against Dataset A.
-
-Delivery customizations already applied by Databento: pretty_px (decimal prices),
-pretty_ts (ISO-8601 timestamps), map_symbols (symbol column present).
-
-Standardized MBO event schema
-------------------------------
-ts_event, ts_recv : datetime64[ns, UTC]
-date              : date (UTC)
-symbol            : str
-action            : str  {A, C, M, R, T, F, N}
-side              : str  {A=ask, B=bid, N=none}   (resting side; aggressor for T)
-price             : float64   (NaN allowed on R/admin)
-size              : float64
-order_id          : int64
-is_spread         : bool
-degraded          : bool
-"""
+"""Databento CME/NYMEX Natural Gas MBO adapter (Dataset B). Carries flags + sequence."""
 
 from __future__ import annotations
 
@@ -31,10 +10,11 @@ import pandas as pd
 from .databento_ng_trades import is_spread_symbol
 
 STD_MBO_COLUMNS = [
-    "ts_event", "ts_recv", "date", "symbol", "action",
-    "side", "price", "size", "order_id", "flags", "sequence", "is_spread", "degraded",
+    "ts_event", "ts_recv", "date", "symbol", "action", "side", "price",
+    "size", "order_id", "flags", "sequence", "is_spread", "degraded",
 ]
-_USECOLS = ["ts_event", "ts_recv", "action", "side", "price", "size", "order_id", "symbol", "flags", "sequence"]
+_USECOLS = ["ts_event", "ts_recv", "action", "side", "price", "size",
+            "order_id", "symbol", "flags", "sequence"]
 
 
 def discover_mbo_files(raw_dir: Path, job_folder: str | None = None) -> list[Path]:
@@ -50,17 +30,16 @@ def discover_mbo_files(raw_dir: Path, job_folder: str | None = None) -> list[Pat
 
 
 def iter_mbo_chunks(path: Path, chunksize: int = 1_000_000) -> Iterator[pd.DataFrame]:
-    """Yield standardized chunks from one .mbo.csv.zst (zstd handled by pandas)."""
     reader = pd.read_csv(
         path, compression="zstd", chunksize=chunksize,
-        usecols=lambda c: c in _USECOLS, dtype={"action": "string", "side": "string", "symbol": "string"},
+        usecols=lambda c: c in _USECOLS,
+        dtype={"action": "string", "side": "string", "symbol": "string"},
     )
     for chunk in reader:
         yield _standardize_chunk(chunk)
 
 
 def _parse_ts(s: pd.Series) -> pd.Series:
-    """Fast ISO-8601 parse with format inference fallback."""
     out = pd.to_datetime(s, utc=True, format="ISO8601", errors="coerce")
     if out.isna().all() and s.notna().any():
         out = pd.to_datetime(s, utc=True, errors="coerce")
@@ -85,18 +64,9 @@ def _standardize_chunk(chunk: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def convert_mbo_to_parquet(
-    raw_dir: Path,
-    out_dir: Path,
-    degraded_dates: list[str],
-    job_folder: str | None = None,
-    outrights_only: bool = True,
-    chunksize: int = 1_000_000,
-) -> list[Path]:
-    """Stream every MBO file to per-(date,symbol)-partitioned Parquet.
-
-    Returns the list of files processed. Memory stays bounded by `chunksize`.
-    """
+def convert_mbo_to_parquet(raw_dir: Path, out_dir: Path, degraded_dates: list[str],
+                           job_folder: str | None = None, outrights_only: bool = True,
+                           chunksize: int = 1_000_000) -> list[Path]:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -127,7 +97,6 @@ def convert_mbo_to_parquet(
 
 
 def extract_trades_from_mbo(events: pd.DataFrame) -> pd.DataFrame:
-    """Pull T (trade) events as a trade stream to cross-check Dataset A."""
     if events.empty:
         return events
     return events[events["action"] == "T"].reset_index(drop=True)

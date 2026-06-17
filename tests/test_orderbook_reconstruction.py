@@ -109,3 +109,21 @@ def test_sampling_produces_one_row_per_bucket():
     samples = reconstruct_and_sample(ev, sample_freq="1s", levels=3)
     assert len(samples) == 3
     assert samples.iloc[-1]["best_ask"] == 3.02
+
+
+def test_sequence_ordering_resolves_cancel_before_add():
+    ts = pd.Timestamp("2026-05-14 13:00:00", tz="UTC")
+    ev = pd.DataFrame({
+        "ts_event": [ts, ts, ts],
+        "sequence": [2, 1, 3],
+        "action":   ["C", "A", "A"],
+        "side":     ["A", "A", "A"],
+        "price":    [3.02, 3.02, 3.03],
+        "size":     [4, 4, 2],
+        "order_id": [99, 99, 100],
+    })
+    samples = reconstruct_and_sample(ev, sample_freq="1s", levels=5)
+    assert len(samples) == 1
+    row = samples.iloc[0]
+    assert row["best_ask"] == 3.03
+    assert row["ask_sz_1"] == 2
