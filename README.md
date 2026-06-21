@@ -26,6 +26,7 @@ so XBID order-book data can later be added as just another data adapter.
 | Task 1 | Trades (Dataset A): ingestion, OHLCV bars, trade metrics, figures | **Built, tested, validated on real data** |
 | Task 2 | MBO (Dataset B): L3→L2 reconstruction, book metrics, figures | **Built, tested, validated on real data** |
 | Task 3 | Stylized-facts checklist (SF1–SF6: returns + order flow) | **Built & tested** |
+| Task 4 | Market impact: marginal impact vs size, response function (event-level) | **Built, tested, validated on real data** |
 | Next | Multi-level / event-level OFI, XBID adapter, coupling proxies | Not started |
 
 Both layers run on ~1 month of real Henry Hub NG data (2026-05-14 → 2026-06-12
@@ -40,6 +41,12 @@ for the empirical results and what they demonstrate.
 - OFI is **contemporaneous, not predictive**: corr(OFI, same-minute return) ≈ 0.20
   over 30k minutes; corr with *next*-minute return ≈ 0.01 — the expected
   efficient-market result.
+- **Market impact follows the square-root law**: event-level marginal impact has
+  exponent **λ ≈ 0.50** (765k NGN26 trades); impact is permanent-to-reinforcing
+  over 1s; 58% of individual trades move the mid by zero (deep-book baseline).
+  Note: 1-second-sampled impact smears to ~0 — event-level mid extraction is
+  required to recover the law, a resolution lesson that transfers directly to
+  thin XBID products.
 
 ---
 
@@ -110,6 +117,10 @@ python scripts/08_make_orderbook_figures.py          # -> reports/figures/*.png
 
 # Task 3 — stylized-facts checklist
 python scripts/09_stylized_facts.py                  # -> reports/figures/sf_*.png + stylized_facts_summary.csv
+
+# Task 4 — market impact
+python scripts/10_market_impact.py                   # 1s-sampled impact (response function R(tau))
+python scripts/11_event_impact.py                    # event-level marginal impact vs size -> event_impact_vs_size.png
 ```
 
 `2026-05-24` is flagged degraded (per `condition.json`) and excluded. Weekend /
