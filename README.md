@@ -27,7 +27,10 @@ so XBID order-book data can later be added as just another data adapter.
 | Task 2 | MBO (Dataset B): L3→L2 reconstruction, book metrics, figures | **Built, tested, validated on real data** |
 | Task 3 | Stylized-facts checklist (SF1–SF6: returns + order flow) | **Built & tested** |
 | Task 4 | Market impact: marginal impact vs size, response function (event-level) | **Built, tested, validated on real data** |
-| Next | Multi-level / event-level OFI, XBID adapter, coupling proxies | Not started |
+| Task 5 | Coupling prototype: rolling correlation, lead-lag, spread co-movement (linked-contract analogue) | **Built & tested** |
+| Task 6 | Predictability: out-of-sample test of book signals vs forward returns, with costs | **Built & tested** |
+| Task 7 | Cross-zonal strategy: gated spread reversion + gate-skill diagnostic | **Built & tested** |
+| Next | XBID France–Germany adapter, coupling/decoupling proxies on power data | Not started |
 
 Both layers run on ~1 month of real Henry Hub NG data (2026-05-14 → 2026-06-12
 trades; MBO through 2026-06-14). See **[docs/VALIDATION.md](docs/VALIDATION.md)**
@@ -121,6 +124,15 @@ python scripts/09_stylized_facts.py                  # -> reports/figures/sf_*.p
 # Task 4 — market impact
 python scripts/10_market_impact.py                   # 1s-sampled impact (response function R(tau))
 python scripts/11_event_impact.py                    # event-level marginal impact vs size -> event_impact_vs_size.png
+
+# Task 5 — coupling prototype (two linked contracts as a structural analogue)
+python scripts/12_coupling_prototype.py              # rolling correlation, lead-lag, spread co-movement
+
+# Task 6 — out-of-sample predictability of book signals
+python scripts/13_predictability.py                  # IC in/out-of-sample, sign accuracy, edge vs cost
+
+# Task 7 — cross-zonal gated spread strategy
+python scripts/14_cross_zonal_strategy.py            # gated vs ungated, OOS net PnL, gate-skill t-stat
 ```
 
 `2026-05-24` is flagged degraded (per `condition.json`) and excluded. Weekend /
@@ -150,7 +162,37 @@ value signals a reconstruction bug, not a market fact.
 
 ---
 
-## Scope and honest limits
+## Coupling prototype and signal research (Tasks 5–7)
+
+These extend the toolchain toward the thesis mechanism, prototyped on two linked
+natural-gas maturities (NGN26, NGQ26) as a **structural analogue** of two coupled
+power books. They are method demonstrations on a gas proxy, **not** electricity
+results.
+
+**Coupling prototype (Task 5).** A rolling return correlation between the two
+contracts gives a *coupling-state series* — mean ≈ 0.86 with sharp drops toward
+zero (decoupling episodes) and recoveries. Lead-lag is contemporaneous at 10s
+resolution; spread co-movement is weak (mean ≈ 0.03). All on returns, not levels,
+to avoid spurious trend correlation; the gate/correlation computations are causal.
+
+**Out-of-sample predictability (Task 6).** Strict time-split (build vs held-out
+test), transaction costs applied. Book **imbalance** and **microprice** carry
+genuine out-of-sample predictive information — IC ≈ 0.10 at 10s, surviving the
+held-out period and decaying with horizon. **OFI is contemporaneous, not
+predictive.** But the per-trade edge is ≈ 1/10th of the spread cost: **real
+information, not tradable alpha** on a liquid market.
+
+**Cross-zonal strategy (Task 7).** Mean-reversion on the inter-contract spread,
+gated by the coupling state, evaluated out-of-sample net of cost. Not tradable on
+gas. A gate-skill diagnostic shows the coupling gate selected the **worse**
+periods (kept-minus-removed per-bar PnL, t ≈ −2.4): tradable divergences occur
+when coupling *weakens*. Suggestive, not robust (one pair, one month), but
+economically sensible — it inverts the naive "trade only when coupled" assumption
+and directly informs the XBID design.
+
+The honest takeaway: the liquid-gas market is efficient to the cost barrier; the
+open question is whether XBID's wider spreads and genuine decoupling create
+structure that clears it.
 
 This is a **validation scaffold**, not a findings chapter. Reproducing known
 stylized facts on Henry Hub NG demonstrates the toolchain is correct; it is not a
