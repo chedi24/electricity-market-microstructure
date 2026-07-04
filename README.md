@@ -30,7 +30,8 @@ so XBID order-book data can later be added as just another data adapter.
 | Task 5 | Coupling prototype: rolling correlation, lead-lag, spread co-movement (linked-contract analogue) | **Built & tested** |
 | Task 6 | Predictability: out-of-sample test of book signals vs forward returns, with costs | **Built & tested** |
 | Task 7 | Cross-zonal strategy: gated spread reversion + gate-skill diagnostic | **Built & tested** |
-| Next | XBID France–Germany adapter, coupling/decoupling proxies on power data | Not started |
+| Task 8 | ENTSO-E FR-DE coupling labels + decoupling detector, validated on a synthetic two-zone world with known ground truth | **Built & tested** |
+| Next | XBID France–Germany order-book adapter; run the Task 8 detector against real ENTSO-E labels and real books | Not started |
 
 Both layers run on ~1 month of real Henry Hub NG data (2026-05-14 → 2026-06-12
 trades; MBO through 2026-06-14). See **[docs/VALIDATION.md](docs/VALIDATION.md)**
@@ -50,6 +51,11 @@ for the empirical results and what they demonstrate.
   Note: 1-second-sampled impact smears to ~0 — event-level mid extraction is
   required to recover the law, a resolution lesson that transfers directly to
   thin XBID products.
+- The decoupling detector recovers a **known** synthetic coupling state
+  out-of-sample: **AUC ≈ 0.97**, accuracy ≈ 0.95 (30k-step two-zone world, 25%
+  held out), with coefficient signs matching the mechanism (price gap widens
+  and depth diverges when decoupled). This proves the feature+model pipeline
+  before it is pointed at real ENTSO-E labels and real XBID books.
 
 ---
 
@@ -64,6 +70,7 @@ src/market_microstructure/
   data/                      # SOURCE-SPECIFIC adapters -> standardized schema
     databento_ng_trades.py   #   Dataset A: DBN trades
     databento_ng_mbo.py      #   Dataset B: chunked .mbo.csv.zst reader
+    entsoe_labels.py         #   FR-DE flow/NTC -> hourly coupled/decoupled ground truth
   orderbook/                 # VENDOR-AGNOSTIC order-book core
     book.py                  #   L2Book: the transfer contract (bids/asks, mid, microprice, depth)
     reconstruction.py        #   L3 (A/C/M/R) -> L2 reconstruction engine
@@ -71,10 +78,14 @@ src/market_microstructure/
   features/                  # VENDOR-AGNOSTIC trade features
     bars.py                  #   OHLCV + VWAP + realized vol
     trade_metrics.py         #   daily summaries, aggressor flow, intraday curve
-  analysis/roll_analysis.py  # contract-roll detection
+  analysis/
+    roll_analysis.py         #   contract-roll detection
+    coupling_features.py     #   causal cross-zone features: ret_corr, price gap, gap vol, depth ratio, vol ratio
+    decoupling_model.py      #   logistic detector (numpy IRLS), time-split, AUC/accuracy
+    two_zone_sim.py          #   synthetic two-zone market with a KNOWN coupling process (validates the detector)
   visualization/plots.py     # trade-layer figures (graceful skips)
 
-scripts/                     # the runnable pipeline (numbered 01–08)
+scripts/                     # the runnable pipeline (numbered 01–16)
 tests/                       # pytest; reconstruction has synthetic A/C/M/R/T cases
 config/config.yaml           # data paths, degraded dates, sampling freq, filters
 data/  reports/              # git-ignored; data stays local, outputs regenerated
@@ -95,7 +106,7 @@ transfer to XBID (EPEX/M7 format differs); the `L2Book` and metrics do.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e .                       # makes `market_microstructure` importable
-pytest -q                              # 17 tests should pass
+pytest -q                              # 57 tests should pass
 ```
 
 Place the Databento job folders under `data/raw/` (git-ignored), e.g.
@@ -133,6 +144,10 @@ python scripts/13_predictability.py                  # IC in/out-of-sample, sign
 
 # Task 7 — cross-zonal gated spread strategy
 python scripts/14_cross_zonal_strategy.py            # gated vs ungated, OOS net PnL, gate-skill t-stat
+
+# Task 8 — ENTSO-E ground-truth coupling labels + decoupling detector
+python scripts/15_build_coupling_labels.py           # needs ENTSOE_API_KEY; FR-DE hourly coupled/decoupled labels
+python scripts/16_detect_decoupling_synthetic.py     # sim -> features -> detector, validated on KNOWN synthetic truth
 ```
 
 `2026-05-24` is flagged degraded (per `condition.json`) and excluded. Weekend /
@@ -162,7 +177,7 @@ value signals a reconstruction bug, not a market fact.
 
 ---
 
-## Coupling prototype and signal research (Tasks 5–7)
+## Coupling prototype and signal research (Tasks 5–8)
 
 These extend the toolchain toward the thesis mechanism, prototyped on two linked
 natural-gas maturities (NGN26, NGQ26) as a **structural analogue** of two coupled
@@ -194,12 +209,48 @@ The honest takeaway: the liquid-gas market is efficient to the cost barrier; the
 open question is whether XBID's wider spreads and genuine decoupling create
 structure that clears it.
 
+**ENTSO-E labels and decoupling detector (Task 8).** Two pieces that move the
+toolchain from a gas analogue toward the real electricity mechanism:
+
+- `data/entsoe_labels.py` (script 15) turns FR<->DE_LU physical cross-border
+  flows and day-ahead NTC (ENTSO-E Transparency, via `entsoe-py`) into an hourly
+  **capacity-based** coupled/decoupled ground truth: decoupled when the
+  interconnector is saturated (utilization ≥ 95%) in either direction. This is
+  the working definition, not the only defensible one — the price-based
+  alternative (day-ahead price divergence) can disagree with it, and comparing
+  the two is itself thesis material. Requires a free ENTSO-E API token; not run
+  in this repo yet (no token), but unit-tested end-to-end on synthetic
+  flow/capacity series.
+- `analysis/coupling_features.py` computes five **causal** (trailing-window
+  only) cross-zone features from two book samples: return correlation,
+  log-price gap, gap volatility, depth log-ratio, and volatility ratio — each
+  tied to a specific decoupling mechanism (price divergence, liquidity leaving
+  one zone, fragility asymmetry).
+- `analysis/decoupling_model.py` is a deliberately simple supervised baseline
+  (logistic regression via numpy IRLS, never-shuffled time split) that turns
+  those features into a coupling-state probability.
+- `analysis/two_zone_sim.py` (script 16) is the validation step: a synthetic
+  two-zone market with a **known** Markov-switching coupling process, so the
+  feature+model pipeline can be proven against ground truth before it ever
+  touches real ENTSO-E labels or real XBID books. Result: **AUC ≈ 0.97**,
+  accuracy ≈ 0.95 out-of-sample (30k steps, 25% held out), and the fitted
+  coefficient signs match the mechanism — log-price gap and volatility ratio
+  push toward *decoupled*, return correlation and relative depth push toward
+  *coupled*.
+
+The same `compute_features` + `detect` calls run unchanged on real inputs:
+swap the simulator for two real zone frames and the label series from script
+15. That swap — real ENTSO-E labels, real XBID books — is the next step, not
+done here.
+
 This is a **validation scaffold**, not a findings chapter. Reproducing known
 stylized facts on Henry Hub NG demonstrates the toolchain is correct; it is not a
 novel result. Natural gas data **cannot** address France–Germany coupling,
 per-delivery-period instruments, or cross-border transmission-capacity effects —
-those require XBID order-book data plus cross-zonal capacity (ATC) data for
-ground-truth decoupling labels (publicly available via JAO / ENTSO-E Transparency).
+those require XBID order-book data plus the cross-zonal capacity (ATC) data for
+ground-truth decoupling labels. The label pipeline itself (script 15, `entsoe_labels.py`)
+is built and unit-tested against ENTSO-E Transparency's flow/NTC data; it just
+hasn't been run against a real API token or real XBID books yet.
 
 The 1-second sampling used for OFI here is a mild approximation on a deep NG book;
 on thin XBID delivery products near gate closure it will not be — event-level OFI
