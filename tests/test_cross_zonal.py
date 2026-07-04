@@ -29,8 +29,8 @@ def test_zscore_is_causal():
 
 
 def test_mean_reverting_spread_is_profitable_gross():
-    # Construct an Ornstein-Uhlenbeck-like mean-reverting spread; the fade
-    # strategy should make positive GROSS pnl out-of-sample.
+    # Ornstein-Uhlenbeck-like mean-reverting spread; fading it should make
+    # positive GROSS pnl out-of-sample.
     rng = np.random.default_rng(0)
     n = 6000
     s = np.zeros(n)
@@ -42,18 +42,43 @@ def test_mean_reverting_spread_is_profitable_gross():
     j = cz.build_spread(a, b)
     r = cz.backtest(j, z_entry=1.0, z_window=50, corr_window=50,
                     gate_threshold=None, cost_per_trade=0.0, test_start_frac=0.5)
-    assert r["gross_pnl"] > 0          # fading a mean-reverting spread works gross
+    assert r["gross_pnl"] > 0
 
 
 def test_gate_reduces_time_in_market():
     rng = np.random.default_rng(1)
     n = 4000
-    s = np.cumsum(rng.standard_normal(n) * 0.01)   # random-walk spread (not reverting)
+    s = np.cumsum(rng.standard_normal(n) * 0.01)
     la = np.cumsum(rng.standard_normal(n) * 0.0001) + s / 2
     lb = la - s
     a, b = _frame(la, lb)
     j = cz.build_spread(a, b)
     ungated = cz.backtest(j, 1.0, 50, 50, None, 0.0, 0.5)
     gated = cz.backtest(j, 1.0, 50, 50, 0.5, 0.0, 0.5)
-    # gating can only reduce or equal time in market
     assert gated["time_in_market"] <= ungated["time_in_market"] + 1e-9
+
+
+def test_gate_skill_detects_real_skill():
+    # Two log-prices share a large common random-walk factor (high return corr)
+    # when coupled, and are independent walks when decoupled. The spread
+    # mean-reverts while coupled and trends while decoupled, so fading it earns
+    # on coupled (gate-on) bars and loses on decoupled (gate-off) bars.
+    rng = np.random.default_rng(3)
+    n = 12000
+    la = np.zeros(n); lb = np.zeros(n); common = 0.0; w = 0.0
+    for t in range(1, n):
+        coupled = (t % 3000) < 1500
+        if coupled:
+            common += rng.standard_normal() * 0.01            # large shared factor
+            w = 0.8 * w + rng.standard_normal() * 0.002       # mean-reverting spread
+            la[t] = common + w / 2; lb[t] = common - w / 2    # both track common -> high corr
+        else:
+            la[t] = la[t-1] + rng.standard_normal() * 0.01    # independent walk
+            lb[t] = lb[t-1] - 0.004 + rng.standard_normal() * 0.01  # independent + drift
+            common = la[t]                                    # carry common forward
+    a, b = _frame(la, lb)
+    j = cz.build_spread(a, b)
+    r = cz.gate_skill(j, z_entry=1.0, z_window=50, corr_window=50,
+                      gate_threshold=0.3, cost_per_trade=0.0, test_start_frac=0.0)
+    assert r["n_gate_on"] > 30 and r["n_gate_off"] > 30   # both regimes present
+    assert r["mean_pnl_gate_on"] > r["mean_pnl_gate_off"]  # gate keeps the better bars
