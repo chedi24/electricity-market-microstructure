@@ -1,9 +1,12 @@
 #!/usr/bin/env python
-"""15 — Build FR-DE coupling/decoupling ground-truth labels from ENTSO-E.
+"""15 — Build FR-DE_LU coupling/decoupling ground-truth labels from ENTSO-E.
 
-Fetches physical cross-border flows and day-ahead NTC for FR <-> DE_LU, computes
-hourly coupled/decoupled labels (capacity-based definition: decoupled when the
-interconnector is saturated in either direction), and writes the label series.
+PRIMARY label is price-based: DECOUPLED when the FR and DE_LU day-ahead prices
+diverge, |P_FR - P_DE| > THRESHOLD_EUR (EUR/MWh); otherwise COUPLED. This is the
+canonical definition and the only viable one for FR-DE_LU, which is a Core
+FLOW-BASED coupled border: ENTSO-E publishes no bilateral day-ahead NTC for it,
+so the capacity-based label (scripts/entsoe_labels.compute_labels) cannot be
+built here. See the entsoe_labels module docstring.
 
 Setup (one-time):
   1. Register at https://transparency.entsoe.eu
@@ -25,9 +28,9 @@ import pandas as pd
 
 from market_microstructure.config import load_config
 from market_microstructure.data.entsoe_labels import (
-    compute_labels, label_summary, fetch_entsoe_inputs)
+    compute_price_labels, label_summary, fetch_entsoe_prices)
 
-THRESHOLD = 0.95
+THRESHOLD_EUR = 1.0   # |P_FR - P_DE| above this EUR/MWh => decoupled
 
 
 def main() -> int:
@@ -41,13 +44,12 @@ def main() -> int:
         else pd.Timestamp.now(tz="Europe/Paris").normalize()
     start = pd.Timestamp(sys.argv[1], tz="Europe/Paris") if len(sys.argv) > 1 \
         else end - pd.Timedelta(days=365)
-    print(f"Fetching FR<->DE_LU flows and NTC: {start.date()} -> {end.date()}")
+    print(f"Fetching FR / DE_LU day-ahead prices: {start.date()} -> {end.date()}")
 
-    flow_fd, flow_df, ntc_fd, ntc_df = fetch_entsoe_inputs(api_key, start, end)
-    print(f"  flows: {len(flow_fd):,} / {len(flow_df):,} hours; "
-          f"NTC: {len(ntc_fd):,} / {len(ntc_df):,}")
+    price_fr, price_de = fetch_entsoe_prices(api_key, start, end)
+    print(f"  prices: FR {len(price_fr):,} / DE_LU {len(price_de):,} intervals")
 
-    labels = compute_labels(flow_fd, flow_df, ntc_fd, ntc_df, threshold=THRESHOLD)
+    labels = compute_price_labels(price_fr, price_de, threshold=THRESHOLD_EUR)
     cfg = load_config()
     cfg.processed_dir.mkdir(parents=True, exist_ok=True)
     labels.to_parquet(cfg.processed_dir / "fr_de_coupling_labels.parquet")
@@ -55,6 +57,7 @@ def main() -> int:
     s = label_summary(labels)
     cfg.tables_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([s]).to_csv(cfg.tables_dir / "coupling_labels_summary.csv", index=False)
+    print(f"Label: decoupled = |P_FR - P_DE| > {THRESHOLD_EUR} EUR/MWh")
     print("Summary:", s)
     print("Labels written to data/processed/fr_de_coupling_labels.parquet")
     return 0
