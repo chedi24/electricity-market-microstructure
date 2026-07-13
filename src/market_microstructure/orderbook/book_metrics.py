@@ -74,6 +74,63 @@ def event_rate_breakdown(events: pd.DataFrame, freq: str = "1min") -> pd.DataFra
     return out
 
 
+def gate_closure_widening(samples: pd.DataFrame, delivery_start: pd.Timestamp,
+                          xz_gate_minutes: int = 60,
+                          local_close_minutes: int = 5,
+                          baseline_hours: tuple[int, int] = (6, 3),
+                          min_samples: int = 10) -> dict:
+    """Spread widening around the cross-zonal gate closure of one delivery product.
+
+    Two ratios on the median positive spread, per contract:
+
+      gate_widening_ratio = median(D-60m..D-30m) / median(D-90m..D-60m)
+          the jump at the moment cross-zonal liquidity is withdrawn
+          (>1 = the book widened once the border closed);
+      terminal_widening   = median(D-30m..D-5m) / median(D-6h..D-3h)
+          the terminal state relative to a calm mid-session baseline
+          (guards against reading generic late-session noise as a reversal).
+
+    `samples` needs ts + spread columns (the reconstruct_and_sample shape, or
+    any adapter emitting the same two columns). Crossed/zero spreads are
+    excluded, matching the spread-figure convention elsewhere in this repo.
+    A window with fewer than `min_samples` clean spreads yields NaN rather
+    than a ratio built on noise. Offsets are relative to `delivery_start` and
+    configurable because the local close differs by venue (30 min
+    Germany-wide, 5 min within a TSO control area).
+    """
+    d = pd.Timestamp(delivery_start)
+    s = (samples.dropna(subset=["ts", "spread"])
+                .assign(ts=lambda x: pd.to_datetime(x["ts"], utc=True))
+                .set_index("ts").sort_index()["spread"])
+
+    def _median(lo_min: float, hi_min: float) -> tuple[float, int]:
+        w = s[(s.index >= d - pd.Timedelta(minutes=lo_min)) &
+              (s.index < d - pd.Timedelta(minutes=hi_min))]
+        w = w[w > 0]
+        if len(w) < min_samples:
+            return float("nan"), int(len(w))
+        return float(w.median()), int(len(w))
+
+    pre, n_pre = _median(xz_gate_minutes + 30, xz_gate_minutes)
+    post, n_post = _median(xz_gate_minutes, xz_gate_minutes - 30)
+    term, n_term = _median(30, local_close_minutes)
+    base, n_base = _median(baseline_hours[0] * 60, baseline_hours[1] * 60)
+
+    def _ratio(num: float, den: float) -> float:
+        if not (np.isfinite(num) and np.isfinite(den)) or den <= 0:
+            return float("nan")
+        return num / den
+
+    return {
+        "median_spread_pre_gate": pre, "n_pre_gate": n_pre,
+        "median_spread_post_gate": post, "n_post_gate": n_post,
+        "median_spread_terminal": term, "n_terminal": n_term,
+        "median_spread_baseline": base, "n_baseline": n_base,
+        "gate_widening_ratio": _ratio(post, pre),
+        "terminal_widening": _ratio(term, base),
+    }
+
+
 def summarize(samples: pd.DataFrame, symbol: str | None = None) -> dict:
     """One-row summary of spread/depth/OFI for an orderbook_summary table."""
     if samples.empty:
