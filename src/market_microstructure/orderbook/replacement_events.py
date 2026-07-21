@@ -190,3 +190,20 @@ def classify_replacements(df: pd.DataFrame, price_tol: float = 1e-9) -> pd.DataF
                         np.isclose(old_price, best_ask, atol=price_tol))
     out["book_location"] = np.where(at_touch, "best_quote", "deeper_book")
     return out
+
+
+def add_distance_from_touch(df: pd.DataFrame) -> pd.DataFrame:
+    """Add `distance_from_touch`: how far the replaced order's OLD price sat
+    from the best quote on its side immediately before the replace (price
+    units, >= 0). Complements the binary `book_location` tag from
+    `classify_replacements` with a continuous measure, needed to test
+    whether the replacement effect is stable across distance-from-touch
+    buckets (item 7)."""
+    out = df.copy()
+    is_bid = (out["side"] == "B").to_numpy()
+    old_price = out["old_price"].to_numpy(float)
+    best_bid = out["best_bid_before"].to_numpy(float)
+    best_ask = out["best_ask_before"].to_numpy(float)
+    touch = np.where(is_bid, best_bid, best_ask)
+    out["distance_from_touch"] = np.abs(old_price - touch)
+    return out
