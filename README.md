@@ -5,14 +5,21 @@ microstructure and cross-border order-book coupling (France-Germany, the
 XBID/SIDC continuous market). It's an early-stage empirical scaffold, not a
 finished results repo.
 
-**Data status, read this first.** Nothing in this repo yet is XBID electricity
-data. What's here is Databento CME/NYMEX Natural Gas futures data, used as a
-stand-in while the real order-book data gets sorted out. Gas is a
-single-venue, price-time-priority continuous limit order book, so it's the
-same underlying machinery as an XBID book, which makes it a reasonable place
-to build and test reconstruction and microstructure code before pointing it
-at electricity. It can't answer the actual coupling question though (more on
-that under "Scope and honest limits" below).
+**Data status, read this first.** The order-book side of this repo still
+isn't XBID electricity data. What's here for order-book work is Databento
+CME/NYMEX Natural Gas futures data, used as a stand-in while the real
+order-book data gets sorted out. Gas is a single-venue, price-time-priority
+continuous limit order book, so it's the same underlying machinery as an
+XBID book, which makes it a reasonable place to build and test
+reconstruction and microstructure code before pointing it at electricity.
+
+Real electricity data does appear elsewhere in the repo, on the label side.
+Day-ahead prices for France and Germany-Luxembourg, pulled from the ENTSO-E
+Transparency API, are used to build ground-truth coupling labels (see Task
+8 below). That's price data, not an order book, so it tells you when the
+two zones were coupled or not, but it can't stand in for the order-book
+work gas is doing. The XBID order book itself is still the piece that's
+missing, and getting it is what gates the rest of the thesis.
 
 The point of this first stage was to build a data engineering, order-book
 reconstruction, and microstructure analysis layer that's actually reusable,
@@ -32,9 +39,13 @@ rather than triggering a rewrite.
 | Task 5 | Coupling prototype: rolling correlation, lead-lag, spread co-movement (linked-contract analogue) | Built and tested |
 | Task 6 | Predictability: out-of-sample test of book signals vs forward returns, with costs | Built and tested |
 | Task 7 | Cross-zonal strategy: gated spread reversion, gate-skill diagnostic | Built and tested |
-| Next | XBID France-Germany adapter, coupling and decoupling proxies on real power data | Not started |
+| Task 8 | Electricity coupling labels: FR/DE_LU day-ahead price divergence (ENTSO-E) | Built, tested, validated on real data |
+| Task 9 | Synthetic decoupling detection: causal cross-zone features, logistic baseline, known ground truth | Built and tested |
+| Task 10 | Backtest harness: walk-forward, realistic costs, in-sample tuned position rule | Built and tested |
+| Extension | Analysis toolkit for real order books: quality tiers, replacement-event impact, stability testing, product-aligned walk-forward, executable backtest | Built and tested, awaiting XBID data |
+| Next | XBID France-Germany order-book adapter | Not started |
 
-Both layers run on about a month of real Henry Hub NG data (2026-05-14 to
+Tasks 1-4 run on about a month of real Henry Hub NG data (2026-05-14 to
 2026-06-12 for trades, MBO through 2026-06-14). Full detail and what these
 results actually demonstrate is in [docs/VALIDATION.md](docs/VALIDATION.md).
 
@@ -69,21 +80,40 @@ the features or plotting code.
 ```
 src/market_microstructure/
   config.py                  # YAML config + repo-root resolution (no absolute paths)
-  data/                      # source-specific adapters -> standardized schema
-    databento_ng_trades.py   #   Dataset A: DBN trades
-    databento_ng_mbo.py      #   Dataset B: chunked .mbo.csv.zst reader
-  orderbook/                 # vendor-agnostic order-book core
-    book.py                  #   L2Book: the transfer contract (bids/asks, mid, microprice, depth)
-    reconstruction.py        #   L3 (A/C/M/R) -> L2 reconstruction engine
-    book_metrics.py          #   spread, microprice imbalance, OFI, event rates, summary
-  features/                  # vendor-agnostic trade features
-    bars.py                  #   OHLCV + VWAP + realized vol
-    trade_metrics.py         #   daily summaries, aggressor flow, intraday curve
-  analysis/roll_analysis.py  # contract-roll detection
-  visualization/plots.py     # trade-layer figures (graceful skips)
+  data/                       # source-specific adapters -> standardized schema
+    databento_ng_trades.py    #   Dataset A: DBN trades
+    databento_ng_mbo.py       #   Dataset B: chunked .mbo.csv.zst reader
+    entsoe_labels.py          #   FR/DE_LU day-ahead prices -> coupling labels
+  orderbook/                  # vendor-agnostic order-book core
+    book.py                   #   L2Book: the transfer contract (bids/asks, mid, microprice, depth)
+    reconstruction.py         #   L3 (A/C/M/R) -> L2 reconstruction engine
+    book_metrics.py           #   spread, microprice imbalance, OFI, gate-closure widening
+    quality.py                #   reconstruction quality tiers + crossed/one-sided cause diagnosis
+    replacement_events.py     #   order-replacement extraction and classification
+    trade_impact.py           #   event-level trade impact
+  features/                   # vendor-agnostic trade features
+    bars.py                   #   OHLCV + VWAP + realized vol
+    trade_metrics.py          #   daily summaries, aggressor flow, intraday curve
+  analysis/
+    roll_analysis.py          #   contract-roll detection
+    coupling.py                #   rolling correlation, lead-lag, spread co-movement
+    predictability.py          #   out-of-sample IC, directional accuracy, cost-adjusted edge
+    cross_zonal.py             #   gated spread-reversion strategy + gate-skill diagnostic
+    coupling_features.py       #   five causal cross-zone features
+    two_zone_sim.py            #   synthetic two-zone market with a known coupling process
+    decoupling_model.py        #   logistic detection baseline
+    backtest_harness.py        #   walk-forward backtest with realistic costs
+    reconciliation.py          #   manifest-vs-results diff
+    replacement_impact.py      #   abnormal impact net of contract/time-to-delivery drift
+    tiered_results.py          #   headline stats repeated per quality tier
+    replacement_stability.py   #   stability of the replacement effect across cuts
+    product_walk_forward.py    #   walk-forward across delivery dates of the same product
+    feature_comparison.py      #   baseline vs replacement-derived features, out of sample
+    executable_backtest.py     #   book-walking, latency, fees, capacity, recommendation
+  visualization/plots.py      # trade-layer figures (graceful skips)
 
 scripts/                     # the runnable pipeline (numbered 01-25)
-tests/                       # pytest; reconstruction has synthetic A/C/M/R/T cases
+tests/                       # pytest, 147 tests
 config/config.yaml           # data paths, degraded dates, sampling freq, filters
 data/  reports/               # git-ignored; data stays local, outputs regenerated
 docs/VALIDATION.md           # results and what they demonstrate
@@ -105,13 +135,15 @@ downstream of `L2Book` will.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e .          # makes market_microstructure importable
-pytest -q                 # tests should pass
+pytest -q                 # 147 tests should pass
 ```
 
 Drop the Databento job folders under `data/raw/` (git-ignored), for example
 `data/raw/GLBX-20260615-HYWVBSEY4J/` for trades and
 `data/raw/GLBX-20260615-Q7BAQBCKCF/` for MBO. These get auto-discovered by
 the `GLBX-*` prefix, or you can pin them explicitly in `config/config.yaml`.
+Building the electricity labels (Task 8) needs a free ENTSO-E Transparency
+API token, set as `ENTSOE_API_KEY` in the environment.
 
 ## Reproduce
 
@@ -143,7 +175,23 @@ python scripts/13_predictability.py                  # IC in/out-of-sample, sign
 
 # Task 7 - cross-zonal gated spread strategy
 python scripts/14_cross_zonal_strategy.py            # gated vs ungated, OOS net PnL, gate-skill t-stat
+
+# Task 8 - electricity coupling labels (FR/DE_LU day-ahead price divergence)
+python scripts/15_build_coupling_labels.py <start_date> <end_date>   # needs ENTSOE_API_KEY
+
+# Task 9 - synthetic decoupling detection (known ground truth)
+python scripts/16_detect_decoupling_synthetic.py     # -> reports/tables/decoupling_detector_synthetic.csv
+
+# Task 10 - backtest harness (synthetic, walk-forward, realistic costs)
+python scripts/17_backtest_synthetic.py              # untuned vs tuned vs benchmark
+python scripts/18_backtest_grid_oos.py               # in-sample grid, single held-out OOS readout
 ```
+
+Scripts 19 through 25 are the analysis toolkit built ahead of real XBID data
+(quality tiers, replacement-event impact, stability testing, product-aligned
+walk-forward, and the executable backtest). Each one takes real order-book
+files as input, in formats documented in the script's own docstring, so
+there isn't anything to reproduce against what's committed here yet.
 
 `2026-05-24` is flagged degraded (per `condition.json`) and excluded from
 everything. Weekend and holiday gaps in the data are normal, not a bug.
@@ -228,8 +276,7 @@ Reproducing known stylized facts on Henry Hub gas shows the toolchain works;
 it isn't a novel result on its own. Gas data can't say anything about
 France-Germany coupling, per-delivery-period products, or cross-border
 transmission effects specifically. That needs actual XBID order-book data
-plus cross-zonal capacity data for ground-truth decoupling labels (available
-publicly through JAO or ENTSO-E Transparency).
+plus cross-zonal capacity data for ground-truth decoupling labels.
 
 The 1-second sampling used for OFI here is a fairly mild approximation on a
 deep gas book. On thin XBID delivery products close to gate closure it won't
@@ -237,6 +284,98 @@ be, and event-level OFI will be needed instead. Running the NG analysis at
 both resolutions was partly about quantifying exactly this gap, so the
 electricity work starts with realistic expectations rather than finding it
 out the hard way.
+
+---
+
+## Electricity coupling labels (Task 8)
+
+This is where real electricity data enters the repo, though as day-ahead
+prices rather than an order book. FR and DE_LU day-ahead prices come from
+the ENTSO-E Transparency API, covering a full year from 2025-07-07 to
+2026-07-07.
+
+The original plan was a capacity-based label: decoupled when interconnector
+flow saturates the available transfer capacity. That plan didn't survive
+contact with how the border actually works. FR/DE_LU sits in the Core
+flow-based coupling region, so no day-ahead net transfer capacity is
+published for it, and the capacity-based label simply can't be built from
+public data. The label used instead is price divergence: decoupled when the
+day-ahead price difference between the two zones exceeds 1 EUR/MWh.
+
+Over the year that gives 84% of intervals decoupled, 1,175 distinct
+decoupling episodes, and a mean absolute price gap of about 37 EUR/MWh
+during decoupled periods. That 84% figure is fairly stable across
+alternative threshold choices, from around 90% at a 0.01 EUR cutoff down to
+around 72% at a 5 EUR cutoff, so it isn't an artifact of picking exactly 1
+EUR/MWh. It's also high enough to matter methodologically: any classifier
+trained against these labels needs to report AUC rather than raw accuracy,
+since a model that always guesses "decoupled" would already be right 84% of
+the time.
+
+One data-quality note: ENTSO-E moved from hourly to 15-minute settlement
+periods partway through 2025, so this series mixes both resolutions rather
+than being a clean year of hourly observations. That's handled in the label
+construction, but worth knowing before treating the interval count as a
+simple hour count.
+
+---
+
+## Synthetic decoupling detection and backtest harness (Tasks 9-10)
+
+Before pointing detection code at real labels, it's worth checking the
+machinery works when the answer is already known. `two_zone_sim.py`
+generates a synthetic two-zone market with a coupling process built in by
+construction. `coupling_features.py` computes five causal cross-zone
+features from it. A logistic-regression baseline (its own IRLS
+implementation, no extra dependency) is trained on a time-ordered split and
+evaluated once, held out. On a synthetic run with about 14% of the test
+period decoupled, out-of-sample AUC comes out at 0.968 and accuracy at
+0.949. That's the detection machinery working correctly on a problem where
+the truth is known by construction. It is not an electricity finding.
+
+The backtest harness pushes the same question further: does detecting the
+state translate into anything tradable, net of realistic cost? A first
+pass, with a position rule that flips direction on every crossing of the
+model's 50% threshold and holds no minimum period, produces an
+out-of-sample Sharpe around -47, mostly because turnover eats the edge (the
+cost paid was roughly six times the gross PnL). Adding two knobs, a
+confidence band around the 50% threshold and a minimum holding period, and
+choosing their values on an in-sample slice before a single held-out
+evaluation, brings that up to an out-of-sample Sharpe of about 16 with a
+profit factor of 1.22, on 38 turnovers. Same signal, same cost model, only
+the position rule changed.
+
+This is still a synthetic world and a single random seed, so it validates
+that the harness and the tuning procedure behave correctly. It does not say
+anything about whether the same approach would hold up on a real book.
+
+---
+
+## Analysis toolkit for real order-book data
+
+A set of modules built ahead of the XBID data itself, so that once a real
+order book is available the analysis can start immediately rather than
+being designed from scratch. This covers grading reconstruction quality
+into good, usable, and rejected tiers instead of an all-or-nothing pass/fail
+flag, and diagnosing why a book went crossed or one-sided rather than just
+reporting that it did. It covers reconciling an intended contract manifest
+against whatever a pipeline actually produced. It covers extracting every
+order-replacement event along with its surrounding book context,
+classifying it, and measuring its price impact net of generic drift within
+the same contract and time window. It covers testing whether that impact
+holds up when the data is sliced by product, time of day, size, volatility,
+and distance from the best quote, rather than trusting one pooled number.
+It covers fitting models on earlier delivery dates of the same recurring
+product and evaluating on later ones, instead of treating every contract as
+an isolated fit. And it covers a backtest that charges book-walking cost,
+latency, fees, and a capacity constraint, ending in a plain-language
+recommendation rather than just a Sharpe ratio.
+
+All of it is built and tested against constructed data. None of it has been
+run against a real order book yet, since XBID access is still the open
+item below.
+
+---
 
 ## Open question that gates the thesis
 
