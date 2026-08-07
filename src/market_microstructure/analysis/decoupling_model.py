@@ -19,14 +19,26 @@ def _sigmoid(z):
 
 def fit_logistic(X: np.ndarray, y: np.ndarray, max_iter: int = 50,
                  tol: float = 1e-8, ridge: float = 1e-6) -> np.ndarray:
-    """IRLS with a tiny ridge for numerical stability. X includes intercept."""
-    beta = np.zeros(X.shape[1])
+    """IRLS with a tiny ridge for numerical stability. X includes intercept.
+
+    The ridge penalty EXCLUDES the intercept (column 0). Shrinking the
+    intercept would pull fitted probabilities toward 1/2, which is never
+    intended and matters most when the base rate is far from balanced --
+    exactly the regime of the coupling labels, where roughly 84% of
+    intervals are decoupled.
+    """
+    n_features = X.shape[1]
+    # P = diag(0, 1, ..., 1): penalise slopes, leave the intercept free.
+    P = np.eye(n_features)
+    P[0, 0] = 0.0
+
+    beta = np.zeros(n_features)
     for _ in range(max_iter):
         p = _sigmoid(X @ beta)
         W = p * (1 - p)
         XtW = X.T * W
-        H = XtW @ X + ridge * np.eye(X.shape[1])
-        g = X.T @ (y - p) - ridge * beta
+        H = XtW @ X + ridge * P
+        g = X.T @ (y - p) - ridge * (P @ beta)
         step = np.linalg.solve(H, g)
         beta = beta + step
         if np.max(np.abs(step)) < tol:

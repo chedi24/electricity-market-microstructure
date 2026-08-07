@@ -28,6 +28,13 @@ def order_flow_imbalance(samples: pd.DataFrame) -> pd.Series:
       -bid_sz_prev     if best bid price fell
       (bid_sz_now - bid_sz_prev) if price unchanged
     The ask contribution e_a is the mirror image; OFI = e_b - e_a.
+
+    "Mirror image" is meant literally, and the sign convention is easy to
+    get wrong: since OFI subtracts e_a, an ask that RETREATS (price up)
+    must lower e_a so that the subtraction raises OFI -- a withdrawing
+    ask is buying pressure. Symmetrically an ask that UNDERCUTS (price
+    down) raises e_a and so lowers OFI. Signs are pinned by tests in
+    tests/test_book_metrics_ofi.py; do not "simplify" them.
     Returns a Series aligned to `samples` (first row NaN).
     """
     need = {"best_bid", "best_ask", "bid_sz_1", "ask_sz_1"}
@@ -50,13 +57,13 @@ def order_flow_imbalance(samples: pd.DataFrame) -> pd.Series:
             e_b = -bs[i - 1]
         else:
             e_b = bs[i] - bs[i - 1]
-        # ask side
+        # ask side: true mirror of the bid branches above
         if np.isnan(ap[i]) or np.isnan(ap[i - 1]):
             e_a = 0.0
-        elif ap[i] > ap[i - 1]:
-            e_a = as_[i - 1]
-        elif ap[i] < ap[i - 1]:
-            e_a = -as_[i]
+        elif ap[i] < ap[i - 1]:      # ask undercut -> selling pressure
+            e_a = as_[i]
+        elif ap[i] > ap[i - 1]:      # ask retreats -> buying pressure
+            e_a = -as_[i - 1]
         else:
             e_a = as_[i] - as_[i - 1]
         ofi[i] = e_b - e_a
