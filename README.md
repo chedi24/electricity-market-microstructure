@@ -51,9 +51,13 @@ results actually demonstrate is in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 A few of the headline numbers:
 
-- Order-book reconstruction checks out: crossed-book fraction is about 0.0005
-  across all 151 contracts, and a real book should almost never have the best
-  bid sitting at or above the best ask.
+- Order-book reconstruction checks out: the crossed-book fraction is at most
+  0.00052 across all 151 contracts, with a median of exactly zero and 0.00007
+  pooled over all sampled states. A real book should almost never have the best
+  bid sitting at or above the best ask. These are counted on 1-second sampled
+  states with opening-snapshot replay excluded; counted per event and including
+  snapshot replay the figures are roughly four times larger, so the basis
+  matters when comparing against other work.
 - The liquidity term structure of the NG curve comes through as expected: the
   front-month spread sits at one tick ($0.001) and widens monotonically out
   to the deferred contracts.

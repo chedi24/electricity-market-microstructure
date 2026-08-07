@@ -4,12 +4,20 @@ Book maintained from A/C/M/R only; T/F routed to a separate trade stream (on CME
 Globex an execution is already expressed as Modifies reducing the resting order
 plus a final Cancel, so applying T/F too would double-count).
 
-Two correctness details from real GLBX data:
-1. Events sorted by (ts_event, sequence). Nanosecond ties are common and file row
-   order is not always matching-engine order; using CME's sequence as tiebreaker
-   was necessary to stop cancels orphaning and phantom liquidity leaking
-   (crossed-book fraction fell from ~0.69 to ~0.0005).
-2. Order identity is (order_id, side); order_ids recur across sides.
+Two defensive conventions, adopted so that correctness does not depend on
+guarantees a single-venue feed happens to provide:
+1. Events sorted by (ts_event, sequence), not file order, so a cancel can never
+   be applied before its add when timestamps tie.
+2. Order identity is (order_id, side), not order_id alone.
+
+Neither binds on the GLBX sample: reconstructing NGM26 under file order,
+timestamp-only and (ts_event, sequence) gives an identical crossed fraction
+(0.000520) and identical orphan counts (189 cancels, 68 modifies), and the feed
+contains no order_id appearing on both sides across 24.6M (contract, order_id)
+pairs. The orphans are capture-boundary artefacts: orders already resting when
+the window opened, whose later cancels match no key under any ordering. Both
+conventions are kept because an M7/XBID consumer merges streams from several
+NEMOs and can assume neither property.
 """
 
 from __future__ import annotations
