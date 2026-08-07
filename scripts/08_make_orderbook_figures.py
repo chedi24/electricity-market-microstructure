@@ -5,10 +5,28 @@ import sys
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import pandas as pd
 from market_microstructure.config import load_config
 from market_microstructure.orderbook import book_metrics as bm
+
+
+def _format_dates(ax) -> None:
+    """Readable, non-overlapping date ticks on a time axis.
+
+    Left to its own devices matplotlib picks a tick count from the axis
+    width and lets the labels collide, which is exactly the unreadable-axis
+    defect these figures are meant to avoid. AutoDateLocator with a capped
+    interval plus right-aligned rotation keeps them legible whatever the
+    sample span turns out to be.
+    """
+    loc = mdates.AutoDateLocator(minticks=4, maxticks=9)
+    ax.xaxis.set_major_locator(loc)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+    for lbl in ax.get_xticklabels():
+        lbl.set_rotation(30)
+        lbl.set_horizontalalignment("right")
 
 
 def _save(fig, out_dir: Path, name: str):
@@ -36,7 +54,8 @@ def main() -> int:
         ax.set_ylim(0, max(sp["spread"].quantile(0.999), 0.001))
         crossed = float((g["spread"] <= 0).mean())
         ax.set_title(f"Spread over time — {sym}  (positive only; {crossed:.4%} crossed excluded)")
-        ax.set_ylabel("spread"); _save(fig, cfg.figures_dir, "spread_over_time.png")
+        ax.set_ylabel("spread"); _format_dates(ax)
+        _save(fig, cfg.figures_dir, "spread_over_time.png")
     else:
         print("  skip spread_over_time: no positive spread values")
 
@@ -56,7 +75,8 @@ def main() -> int:
         fig, ax = plt.subplots(figsize=(11, 4)); ax.axhline(0, color="grey", lw=.8)
         ax.plot(gg["ts"], gg["cum_ofi"], lw=0.7)
         ax.set_title(f"Cumulative order-flow imbalance — {sym}")
-        ax.set_ylabel("cumulative OFI"); _save(fig, cfg.figures_dir, "orderflow_imbalance.png")
+        ax.set_ylabel("cumulative OFI"); _format_dates(ax)
+        _save(fig, cfg.figures_dir, "orderflow_imbalance.png")
     else:
         print("  skip orderflow_imbalance: no OFI")
 
@@ -68,6 +88,7 @@ def main() -> int:
         if not rates.empty:
             fig, ax = plt.subplots(figsize=(11, 4)); rates.plot(ax=ax, lw=0.8)
             ax.set_title("Event-rate breakdown (A/C/M/R/T per 5min)")
+            _format_dates(ax)
             _save(fig, cfg.figures_dir, "event_rate_breakdown.png")
         else:
             print("  skip event_rate_breakdown: empty")
