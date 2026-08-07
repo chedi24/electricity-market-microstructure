@@ -58,9 +58,13 @@ A few of the headline numbers:
   front-month spread sits at one tick ($0.001) and widens monotonically out
   to the deferred contracts.
 - OFI turns out to be contemporaneous rather than predictive. Correlation
-  with the same-minute return is about 0.20 over 30k minutes, but drops to
-  about 0.01 against next-minute returns, which is what you'd expect in a
-  reasonably efficient market.
+  with the same-minute return is about 0.62 over 30k minutes, but drops to
+  about zero (-0.01) against next-minute returns, which is what you'd
+  expect in a reasonably efficient market. An earlier version of this
+  README reported 0.20 for the contemporaneous figure; that came from a
+  sign error in the ask-side branches of the OFI recursion, which
+  attenuated the correlation. Fixed in commit 9f0d069, with tests
+  pinning each branch to its economic sign.
 - Market impact follows a square-root law. Event-level marginal impact has
   an exponent of about 0.50 on 765k NGN26 trades, impact is permanent to
   reinforcing over the first second, and 58% of individual trades don't move
